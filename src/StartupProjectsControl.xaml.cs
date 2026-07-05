@@ -17,7 +17,20 @@ namespace VS2026PinStartupProjects;
 public partial class StartupProjectsControl : UserControl, IDisposable
 {
     private const byte FallbackBackgroundComponent = 0x28;
+    private const double ItemHeightPaddingDefault = 0.0;
+    private const double ItemHeightPaddingMinimum = 0.0;
+    private const double ItemHeightPaddingMaximum = 32.0;
+    private const double ItemHeightPaddingStep = 2.0;
     private static readonly SolidColorBrush FallbackBackgroundBrush = CreateFallbackBackgroundBrush();
+
+    /// <summary>
+    /// Identifies the item-height padding dependency property.
+    /// </summary>
+    public static readonly DependencyProperty ItemHeightPaddingProperty = DependencyProperty.Register(
+        nameof(ItemHeightPadding),
+        typeof(Thickness),
+        typeof(StartupProjectsControl),
+        new PropertyMetadata(new Thickness(0.0, ItemHeightPaddingDefault, 0.0, ItemHeightPaddingDefault)));
 
     private StartupProjectsViewModel? viewModel;
     private bool isDisposed;
@@ -30,6 +43,22 @@ public partial class StartupProjectsControl : UserControl, IDisposable
         this.InitializeComponent();
         this.ApplyFallbackBackgrounds();
         this.ApplyThemeResourceReferences();
+    }
+
+    /// <summary>
+    /// Gets or sets the extra vertical padding added to each project row.
+    /// </summary>
+    public Thickness ItemHeightPadding
+    {
+        get
+        {
+            return (Thickness)this.GetValue(ItemHeightPaddingProperty);
+        }
+
+        set
+        {
+            this.SetValue(ItemHeightPaddingProperty, value);
+        }
     }
 
     /// <inheritdoc />
@@ -79,6 +108,27 @@ public partial class StartupProjectsControl : UserControl, IDisposable
     private void StartupProjectsControl_Unloaded(object sender, RoutedEventArgs e)
     {
         // Tool windows can be hidden without being disposed; keep subscriptions alive.
+    }
+
+    private void StartupProjectsControl_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != ModifierKeys.Control)
+            return;
+
+        double direction = e.Delta > 0 ? 1.0 : -1.0;
+        double currentPadding = this.ItemHeightPadding.Top;
+        double nextPadding = Math.Max(
+            ItemHeightPaddingMinimum,
+            Math.Min(ItemHeightPaddingMaximum, currentPadding + (direction * ItemHeightPaddingStep)));
+
+        if (Math.Abs(currentPadding - nextPadding) < double.Epsilon)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        this.ItemHeightPadding = new Thickness(0.0, nextPadding, 0.0, nextPadding);
+        e.Handled = true;
     }
 
     [SuppressMessage("Usage", "VSTHRD100:Avoid async void methods", Justification = "WPF event handlers must be void and exceptions are caught.")]

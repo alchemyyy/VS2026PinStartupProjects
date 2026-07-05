@@ -11,6 +11,7 @@
              FontWeight="SemiBold"
              Loaded="StartupProjectsControl_Loaded"
              Unloaded="StartupProjectsControl_Unloaded"
+             PreviewMouseWheel="StartupProjectsControl_PreviewMouseWheel"
              SnapsToDevicePixels="True"
              TextOptions.TextFormattingMode="Display"
              TextOptions.TextRenderingMode="ClearType"
@@ -144,69 +145,71 @@
              ItemContainerStyle="{StaticResource StartupProjectListBoxItemStyle}">
       <ListBox.ItemTemplate>
         <DataTemplate DataType="{x:Type local:StartupProjectItem}">
-          <Grid Margin="2">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="16" />
-              <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
+          <Border Padding="{Binding ItemHeightPadding, RelativeSource={RelativeSource AncestorType={x:Type local:StartupProjectsControl}}}">
+            <Grid Margin="2">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
 
-            <TextBlock Grid.Column="0"
-                       Text="&#xF5B0;"
-                       FontFamily="Segoe Fluent Icons"
-                       FontSize="9"
-                       Foreground="#94F591"
-                       Opacity="0.9"
-                       VerticalAlignment="Center"
-                       Visibility="{Binding IsStartupProject, Converter={StaticResource BooleanToVisibilityConverter}}" />
+              <TextBlock Grid.Column="0"
+                         Text="&#xF5B0;"
+                         FontFamily="Segoe Fluent Icons"
+                         FontSize="9"
+                         Foreground="#94F591"
+                         Opacity="0.9"
+                         VerticalAlignment="Center"
+                         Visibility="{Binding IsStartupProject, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
-            <Grid Grid.Column="1">
-              <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-              </Grid.RowDefinitions>
+              <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto" />
+                  <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-              <Grid Grid.Row="0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*" />
-                  <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+                <Grid Grid.Row="0">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
 
-                <TextBlock Grid.Column="0"
-                           Text="{Binding Name}"
-                           TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="0"
+                             Text="{Binding Name}"
+                             TextTrimming="CharacterEllipsis" />
 
-                <Button Grid.Column="1"
-                        Style="{StaticResource PathCaretButtonStyle}"
-                        Click="PathCaretButton_Click"
-                        ToolTip="Show or hide project path">
-                  <TextBlock FontSize="9"
-                             FontFamily="Segoe Fluent Icons"
-                             HorizontalAlignment="Center"
-                             VerticalAlignment="Center">
-                    <TextBlock.Style>
-                      <Style TargetType="{x:Type TextBlock}">
-                        <Setter Property="Text" Value="&#xF090;" />
-                        <Style.Triggers>
-                          <DataTrigger Binding="{Binding IsPathExpanded}" Value="True">
-                            <Setter Property="Text" Value="&#xF08E;" />
-                          </DataTrigger>
-                        </Style.Triggers>
-                      </Style>
-                    </TextBlock.Style>
-                  </TextBlock>
-                </Button>
+                  <Button Grid.Column="1"
+                          Style="{StaticResource PathCaretButtonStyle}"
+                          Click="PathCaretButton_Click"
+                          ToolTip="Show or hide project path">
+                    <TextBlock FontSize="9"
+                               FontFamily="Segoe Fluent Icons"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center">
+                      <TextBlock.Style>
+                        <Style TargetType="{x:Type TextBlock}">
+                          <Setter Property="Text" Value="&#xF090;" />
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsPathExpanded}" Value="True">
+                              <Setter Property="Text" Value="&#xF08E;" />
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </Button>
+                </Grid>
+
+                <TextBlock Grid.Row="1"
+                           Text="{Binding DisplayPath}"
+                           Opacity="0.68"
+                           FontSize="11"
+                           Margin="0,0,18,0"
+                           MinWidth="{Binding DataContext.LongestProjectNameWidth, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}}"
+                           TextWrapping="Wrap"
+                           Visibility="{Binding IsPathExpanded, Converter={StaticResource BooleanToVisibilityConverter}}" />
               </Grid>
-
-              <TextBlock Grid.Row="1"
-                         Text="{Binding DisplayPath}"
-                         Opacity="0.68"
-                         FontSize="11"
-                         Margin="0,0,18,0"
-                         MinWidth="{Binding DataContext.LongestProjectNameWidth, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}}"
-                         TextWrapping="Wrap"
-                         Visibility="{Binding IsPathExpanded, Converter={StaticResource BooleanToVisibilityConverter}}" />
             </Grid>
-          </Grid>
+          </Border>
         </DataTemplate>
       </ListBox.ItemTemplate>
     </ListBox>
