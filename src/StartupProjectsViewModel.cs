@@ -5,8 +5,10 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 using EnvDTE;
@@ -22,11 +24,8 @@ namespace VS2026PinStartupProjects;
 /// </summary>
 public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelectionEvents, IDisposable
 {
-    private const string NoSolutionStatusText = "Open a solution to choose a startup project.";
-    private const string NoProjectsStatusText = "No projects found in the open solution.";
-    private const string ReadyStatusText = "Single-click to set startup. Double-click to start.";
-    private const string DebuggingStatusText = "Debugging is active. Stop debugging to change startup projects.";
     private const int StartupSelectionPollingIntervalMilliseconds = 1000;
+    private const int FilterMatchTimeoutMilliseconds = 100;
     private const double ProjectNameFontSize = 12.0;
     private const double ProjectNameWidthPadding = 36.0;
     private const double PixelsPerDip = 1.0;
@@ -45,7 +44,10 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
     private bool isDisposed;
     private bool isSynchronizingSelectedProject;
     private bool isProjectSelectionEnabled = true;
-    private string statusText = NoSolutionStatusText;
+    private bool isFilterEnabled;
+    private bool isFilterPatternValid = true;
+    private string filterPattern = string.Empty;
+    private Regex? projectFilterRegex;
     private StartupProjectItem? selectedProject;
     private uint monitorSelectionCookie;
     private double longestProjectNameWidth;
@@ -60,7 +62,14 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         this.package = package ?? throw new ArgumentNullException(nameof(package));
         this.dte = dte ?? throw new ArgumentNullException(nameof(dte));
         this.monitorSelection = monitorSelection;
+
+        (bool isEnabled, string pattern) filterSettings = this.package.GetSolutionFilterSettings();
+        this.isFilterEnabled = filterSettings.isEnabled;
+        this.filterPattern = filterSettings.pattern;
+
         this.Projects = new ObservableCollection<StartupProjectItem>();
+        this.FilteredProjects = CollectionViewSource.GetDefaultView(this.Projects);
+        this.FilteredProjects.Filter = this.IsProjectIncluded;
         this.startupSelectionPollingTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(StartupSelectionPollingIntervalMilliseconds),
@@ -82,6 +91,7 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         this.debuggerEvents.OnEnterRunMode += this.OnEnterRunMode;
         this.debuggerEvents.OnEnterBreakMode += this.OnEnterBreakMode;
         this.debuggerEvents.OnEnterDesignMode += this.OnEnterDesignMode;
+        this.package.SolutionFilterSettingsChanged += this.OnSolutionFilterSettingsChanged;
     }
 
     /// <inheritdoc />
@@ -104,6 +114,83 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
     public ObservableCollection<StartupProjectItem> Projects
     {
         get;
+    }
+
+    /// <summary>
+    /// Gets the project view after applying the optional regular-expression filter.
+    /// </summary>
+    public ICollectionView FilteredProjects
+    {
+        get;
+    }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether project filtering is active.
+    /// </summary>
+    public bool IsFilterEnabled
+    {
+        get
+        {
+            return this.isFilterEnabled;
+        }
+
+        set
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            if (this.isFilterEnabled == value)
+                return;
+
+            this.isFilterEnabled = value;
+            this.OnPropertyChanged();
+            this.UpdateProjectFilter();
+            this.PersistSolutionFilterSettings();
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the regular expression used to filter projects.
+    /// </summary>
+    public string FilterPattern
+    {
+        get
+        {
+            return this.filterPattern;
+        }
+
+        set
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            string filterPatternValue = value ?? string.Empty;
+            if (StringComparer.Ordinal.Equals(this.filterPattern, filterPatternValue))
+                return;
+
+            this.filterPattern = filterPatternValue;
+            this.OnPropertyChanged();
+            this.UpdateProjectFilter();
+            this.PersistSolutionFilterSettings();
+        }
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the active filter is a valid regular expression.
+    /// </summary>
+    public bool IsFilterPatternValid
+    {
+        get
+        {
+            return this.isFilterPatternValid;
+        }
+
+        private set
+        {
+            if (this.isFilterPatternValid == value)
+                return;
+
+            this.isFilterPatternValid = value;
+            this.OnPropertyChanged();
+        }
     }
 
     /// <summary>
@@ -156,26 +243,6 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
     }
 
     /// <summary>
-    /// Gets the current status text for the tool window.
-    /// </summary>
-    public string StatusText
-    {
-        get
-        {
-            return this.statusText;
-        }
-
-        private set
-        {
-            if (StringComparer.Ordinal.Equals(this.statusText, value))
-                return;
-
-            this.statusText = value;
-            this.OnPropertyChanged();
-        }
-    }
-
-    /// <summary>
     /// Gets the minimum row width based on the longest project name.
     /// </summary>
     public double LongestProjectNameWidth
@@ -196,7 +263,7 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
     }
 
     /// <summary>
-    /// Refreshes project list and debugger state from Visual Studio.
+    /// Refreshes the project list from Visual Studio.
     /// </summary>
     public void RefreshProjects()
     {
@@ -212,12 +279,10 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         {
             this.IsProjectSelectionEnabled = false;
             this.LongestProjectNameWidth = 0.0;
-            this.StatusText = NoSolutionStatusText;
             return;
         }
 
-        bool isDebugging = this.IsDebugging();
-        this.IsProjectSelectionEnabled = !isDebugging;
+        this.IsProjectSelectionEnabled = true;
 
         HashSet<string> startupProjectNames = this.GetStartupProjectNames();
         List<StartupProjectItem> projects = new List<StartupProjectItem>();
@@ -228,16 +293,6 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
             this.Projects.Add(projects[projectIndex]);
 
         this.ApplyStartupProjects(startupProjectNames);
-
-        if (isDebugging)
-        {
-            this.StatusText = DebuggingStatusText;
-            return;
-        }
-
-        this.StatusText = projects.Count == 0
-            ? NoProjectsStatusText
-            : ReadyStatusText;
     }
 
     /// <summary>
@@ -253,20 +308,12 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         if (this.isDisposed)
             return;
 
-        if (this.IsDebugging())
-        {
-            this.IsProjectSelectionEnabled = false;
-            this.StatusText = DebuggingStatusText;
-            return;
-        }
-
         bool wasSet = this.TrySetStartupProject(startupProjectItem);
 
         if (!wasSet)
             return;
 
         this.ApplyStartupProject(startupProjectItem);
-        this.StatusText = string.Format(CultureInfo.CurrentCulture, "Startup project: {0}", startupProjectItem.Name);
     }
 
     /// <summary>
@@ -282,19 +329,14 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         if (this.isDisposed)
             return;
 
-        if (this.IsDebugging())
-        {
-            this.IsProjectSelectionEnabled = false;
-            this.StatusText = DebuggingStatusText;
+        if (this.IsDebugging() && !this.TryStopDebugging())
             return;
-        }
 
         bool wasSet = this.TrySetStartupProject(startupProjectItem);
         if (!wasSet)
             return;
 
         this.ApplyStartupProject(startupProjectItem);
-        this.StatusText = string.Format(CultureInfo.CurrentCulture, "Starting: {0}", startupProjectItem.Name);
 
         try
         {
@@ -302,10 +344,6 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         }
         catch (Exception exception) when (!ExceptionUtility.IsFatal(exception))
         {
-            this.StatusText = string.Format(
-                CultureInfo.CurrentCulture,
-                "Could not start '{0}'. See Activity Log.",
-                startupProjectItem.Name);
             ActivityLog.TryLogError(VS2026PinStartupProjectsPackage.LogSource, exception.ToString());
         }
     }
@@ -326,6 +364,7 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         this.debuggerEvents.OnEnterRunMode -= this.OnEnterRunMode;
         this.debuggerEvents.OnEnterBreakMode -= this.OnEnterBreakMode;
         this.debuggerEvents.OnEnterDesignMode -= this.OnEnterDesignMode;
+        this.package.SolutionFilterSettingsChanged -= this.OnSolutionFilterSettingsChanged;
         this.startupSelectionPollingTimer.Stop();
         this.startupSelectionPollingTimer.Tick -= this.OnStartupSelectionPollingTimerTick;
         this.UnadviseSelectionEvents();
@@ -348,16 +387,28 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         }
     }
 
+    private bool TryStopDebugging()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        try
+        {
+            this.dte.Debugger.Stop(true);
+            return true;
+        }
+        catch (Exception exception) when (!ExceptionUtility.IsFatal(exception))
+        {
+            ActivityLog.TryLogError(VS2026PinStartupProjectsPackage.LogSource, exception.ToString());
+            return false;
+        }
+    }
+
     private bool TrySetStartupProjectByFullName(StartupProjectItem startupProjectItem, Exception originalException)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
 
         if (string.IsNullOrWhiteSpace(startupProjectItem.FullName))
         {
-            this.StatusText = string.Format(
-                CultureInfo.CurrentCulture,
-                "Could not set startup project '{0}'. See Activity Log.",
-                startupProjectItem.Name);
             ActivityLog.TryLogError(VS2026PinStartupProjectsPackage.LogSource, originalException.ToString());
             return false;
         }
@@ -369,10 +420,6 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         }
         catch (Exception exception) when (!ExceptionUtility.IsFatal(exception))
         {
-            this.StatusText = string.Format(
-                CultureInfo.CurrentCulture,
-                "Could not set startup project '{0}'. See Activity Log.",
-                startupProjectItem.Name);
             ActivityLog.TryLogError(VS2026PinStartupProjectsPackage.LogSource, originalException.ToString());
             ActivityLog.TryLogError(VS2026PinStartupProjectsPackage.LogSource, exception.ToString());
             return false;
@@ -389,11 +436,10 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         this.ApplyStartupProjects(startupProjectNames);
     }
 
-    private bool ApplyStartupProjects(HashSet<string> startupProjectNames)
+    private void ApplyStartupProjects(HashSet<string> startupProjectNames)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
 
-        bool didChange = false;
         StartupProjectItem? selectedProjectValue = null;
 
         for (int projectIndex = 0; projectIndex < this.Projects.Count; projectIndex++)
@@ -401,23 +447,16 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
             StartupProjectItem project = this.Projects[projectIndex];
             bool isStartupProject = this.MatchesStartupProject(project, startupProjectNames);
 
-            if (project.IsStartupProject != isStartupProject)
-                didChange = true;
-
             project.SetStartupProject(isStartupProject);
 
             if (isStartupProject && selectedProjectValue is null)
                 selectedProjectValue = project;
         }
 
-        if (!ReferenceEquals(this.SelectedProject, selectedProjectValue))
-            didChange = true;
-
         this.SelectedProject = selectedProjectValue;
-        return didChange;
     }
 
-    private void SynchronizeStartupProjectSelection(bool updateStatusText)
+    private void SynchronizeStartupProjectSelection()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
 
@@ -428,25 +467,7 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
             return;
 
         HashSet<string> startupProjectNames = this.GetStartupProjectNames();
-        bool didChange = this.ApplyStartupProjects(startupProjectNames);
-
-        if (!updateStatusText)
-            return;
-
-        if (!didChange)
-            return;
-
-        if (!this.IsProjectSelectionEnabled)
-            return;
-
-        StartupProjectItem? currentStartupProject = this.SelectedProject;
-        if (currentStartupProject is null)
-            return;
-
-        this.StatusText = string.Format(
-            CultureInfo.CurrentCulture,
-            "Startup project: {0}",
-            currentStartupProject.Name);
+        this.ApplyStartupProjects(startupProjectNames);
     }
 
     private bool IsSolutionOpen()
@@ -687,6 +708,99 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         return !string.IsNullOrWhiteSpace(project.FullName) && startupProjectNames.Contains(project.FullName);
     }
 
+    private void UpdateProjectFilter()
+    {
+        this.projectFilterRegex = null;
+        this.IsFilterPatternValid = true;
+
+        if (this.IsFilterEnabled && this.FilterPattern.Length > 0)
+        {
+            try
+            {
+                this.projectFilterRegex = new Regex(
+                    this.FilterPattern,
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+                    TimeSpan.FromMilliseconds(FilterMatchTimeoutMilliseconds));
+            }
+            catch (ArgumentException)
+            {
+                this.IsFilterPatternValid = false;
+            }
+        }
+
+        this.isSynchronizingSelectedProject = true;
+
+        try
+        {
+            this.FilteredProjects.Refresh();
+            this.OnPropertyChanged(nameof(this.SelectedProject));
+        }
+        finally
+        {
+            this.isSynchronizingSelectedProject = false;
+        }
+    }
+
+    private bool IsProjectIncluded(object projectObject)
+    {
+        if (!this.IsFilterEnabled || this.FilterPattern.Length == 0)
+            return true;
+
+        StartupProjectItem? project = projectObject as StartupProjectItem;
+        Regex? filterRegex = this.projectFilterRegex;
+        if (project is null || filterRegex is null || !this.IsFilterPatternValid)
+            return false;
+
+        try
+        {
+            if (filterRegex.IsMatch(project.Name))
+                return true;
+
+            if (filterRegex.IsMatch(project.UniqueName))
+                return true;
+
+            return !string.IsNullOrWhiteSpace(project.FullName) && filterRegex.IsMatch(project.FullName);
+        }
+        catch (RegexMatchTimeoutException exception)
+        {
+            this.IsFilterPatternValid = false;
+            ActivityLog.TryLogError(VS2026PinStartupProjectsPackage.LogSource, exception.ToString());
+            return false;
+        }
+    }
+
+    private void PersistSolutionFilterSettings()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        if (!this.IsSolutionOpen())
+            return;
+
+        this.package.SetSolutionFilterSettings(this.IsFilterEnabled, this.FilterPattern);
+    }
+
+    private void ApplySolutionFilterSettings()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+
+        (bool isEnabled, string pattern) filterSettings = this.package.GetSolutionFilterSettings();
+        bool didEnabledStateChange = this.isFilterEnabled != filterSettings.isEnabled;
+        bool didPatternChange = !StringComparer.Ordinal.Equals(this.filterPattern, filterSettings.pattern);
+        if (!didEnabledStateChange && !didPatternChange)
+            return;
+
+        this.isFilterEnabled = filterSettings.isEnabled;
+        this.filterPattern = filterSettings.pattern;
+
+        if (didEnabledStateChange)
+            this.OnPropertyChanged(nameof(this.IsFilterEnabled));
+
+        if (didPatternChange)
+            this.OnPropertyChanged(nameof(this.FilterPattern));
+
+        this.UpdateProjectFilter();
+    }
+
     private void AdviseSelectionEvents()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
@@ -746,13 +860,28 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
     private void OnSolutionOpened()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        this.ApplySolutionFilterSettings();
         this.RefreshProjects();
     }
 
     private void OnSolutionClosed()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        this.ApplySolutionFilterSettings();
         this.RefreshProjects();
+    }
+
+    private void OnSolutionFilterSettingsChanged(object? sender, EventArgs e)
+    {
+        _ = this.package.JoinableTaskFactory.RunAsync(async delegate
+        {
+            await this.package.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            if (this.isDisposed)
+                return;
+
+            this.ApplySolutionFilterSettings();
+        });
     }
 
     private void OnProjectAdded(Project project)
@@ -776,13 +905,14 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
     private void OnStartupSelectionPollingTimerTick(object? sender, EventArgs e)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        this.SynchronizeStartupProjectSelection(true);
+        this.SynchronizeStartupProjectSelection();
     }
 
     private void OnEnterRunMode(dbgEventReason reason)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         this.RefreshProjects();
+        _ = this.package.JoinableTaskFactory.RunAsync(this.ShowToolWindowWithoutActivationAsync);
     }
 
     private void OnEnterBreakMode(dbgEventReason reason, ref dbgExecutionAction executionAction)
@@ -795,6 +925,36 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         this.RefreshProjects();
+    }
+
+    private async Task ShowToolWindowWithoutActivationAsync()
+    {
+        // Run after the debugger layout transition triggered by OnEnterRunMode
+        await Task.Yield();
+        await this.package.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+        if (this.isDisposed)
+            return;
+
+        try
+        {
+            ToolWindowPane? toolWindow = this.package.FindToolWindow(typeof(StartupProjectsToolWindow), 0, false);
+            IVsWindowFrame? windowFrame = toolWindow?.Frame as IVsWindowFrame;
+            if (windowFrame is null)
+                return;
+
+            int result = windowFrame.ShowNoActivate();
+            if (ErrorHandler.Failed(result))
+            {
+                ActivityLog.TryLogError(
+                    VS2026PinStartupProjectsPackage.LogSource,
+                    string.Format(CultureInfo.InvariantCulture, "Could not keep the Startup Projects window visible. HRESULT: 0x{0:X8}", unchecked((uint)result)));
+            }
+        }
+        catch (Exception exception) when (!ExceptionUtility.IsFatal(exception))
+        {
+            ActivityLog.TryLogError(VS2026PinStartupProjectsPackage.LogSource, exception.ToString());
+        }
     }
 
     int IVsSelectionEvents.OnSelectionChanged(
@@ -815,7 +975,7 @@ public sealed class StartupProjectsViewModel : INotifyPropertyChanged, IVsSelect
         ThreadHelper.ThrowIfNotOnUIThread();
 
         if (elementId == (uint)VSConstants.VSSELELEMID.SEID_StartupProject)
-            this.SynchronizeStartupProjectSelection(true);
+            this.SynchronizeStartupProjectSelection();
 
         return VSConstants.S_OK;
     }

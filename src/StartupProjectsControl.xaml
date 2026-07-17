@@ -24,6 +24,79 @@
     <SolidColorBrush x:Key="ListItemHighlightBackgroundBrush" Color="#353535" />
     <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
 
+    <Style x:Key="FilterToggleButtonStyle" TargetType="{x:Type ToggleButton}">
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Width" Value="28" />
+      <Setter Property="Padding" Value="5,2" />
+      <Setter Property="Background" Value="#242424" />
+      <Setter Property="BorderBrush" Value="#444444" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="#777777" />
+      <Setter Property="Opacity" Value="0.65" />
+      <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="{x:Type ToggleButton}">
+            <Border Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="2"
+                    SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}">
+              <ContentPresenter Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter Property="Background" Value="#303030" />
+          <Setter Property="BorderBrush" Value="#555555" />
+        </Trigger>
+        <Trigger Property="IsChecked" Value="True">
+          <Setter Property="Background" Value="#3C3C3C" />
+          <Setter Property="BorderBrush" Value="#686868" />
+          <Setter Property="Foreground" Value="{DynamicResource {x:Static vsshell:VsBrushes.CommandBarTextActiveKey}}" />
+          <Setter Property="Opacity" Value="1" />
+        </Trigger>
+        <MultiTrigger>
+          <MultiTrigger.Conditions>
+            <Condition Property="IsChecked" Value="True" />
+            <Condition Property="IsMouseOver" Value="True" />
+          </MultiTrigger.Conditions>
+          <Setter Property="Background" Value="#505050" />
+          <Setter Property="BorderBrush" Value="#8A8A8A" />
+        </MultiTrigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style x:Key="FilterTextBoxStyle" TargetType="{x:Type TextBox}">
+      <Setter Property="Height" Value="24" />
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Background" Value="#333333" />
+      <Setter Property="BorderBrush" Value="#686868" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="{DynamicResource {x:Static vsshell:VsBrushes.CommandBarTextActiveKey}}" />
+      <Setter Property="CaretBrush" Value="{DynamicResource {x:Static vsshell:VsBrushes.CommandBarTextActiveKey}}" />
+      <Style.Triggers>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+          <Setter Property="BorderBrush" Value="#4A9BD3" />
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="#242424" />
+          <Setter Property="Foreground" Value="#777777" />
+          <Setter Property="BorderBrush" Value="#444444" />
+          <Setter Property="Opacity" Value="0.65" />
+        </Trigger>
+        <DataTrigger Binding="{Binding IsFilterPatternValid}" Value="False">
+          <Setter Property="BorderBrush" Value="#F14C4C" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+
     <Style x:Key="StartupProjectsListBoxStyle" TargetType="{x:Type ListBox}">
       <Setter Property="Background" Value="{StaticResource FallbackWindowBackgroundBrush}" />
       <Setter Property="BorderBrush" Value="{StaticResource FallbackWindowBackgroundBrush}" />
@@ -118,19 +191,41 @@
     </Grid.RowDefinitions>
 
     <Border Grid.Row="0"
-            x:Name="StatusBorder"
+            x:Name="FilterBorder"
             Background="#282828"
-            Padding="8"
+            Padding="8,6"
             BorderBrush="{DynamicResource {x:Static vsshell:VsBrushes.CommandBarBorderKey}}"
             BorderThickness="0,0,0,1">
-      <TextBlock Text="{Binding StatusText}"
-                 TextTrimming="CharacterEllipsis"
-                 TextWrapping="NoWrap" />
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <ToggleButton Grid.Column="0"
+                      IsChecked="{Binding IsFilterEnabled, Mode=TwoWay}"
+                      Style="{StaticResource FilterToggleButtonStyle}"
+                      ToolTip="Toggle regular-expression filtering">
+          <Path Width="16"
+                Height="16"
+                Data="M1,2 H15 L9.5,8.5 V13 L6.5,15 V8.5 Z"
+                Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType={x:Type ToggleButton}}}"
+                Stretch="Uniform"
+                SnapsToDevicePixels="True" />
+        </ToggleButton>
+
+        <TextBox Grid.Column="1"
+                 Margin="6,0,0,0"
+                 Text="{Binding FilterPattern, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                 IsEnabled="{Binding IsFilterEnabled}"
+                 Style="{StaticResource FilterTextBoxStyle}"
+                 ToolTip="Regular expression matched against project names and paths" />
+      </Grid>
     </Border>
 
     <ListBox x:Name="ProjectsListBox"
              Grid.Row="1"
-             ItemsSource="{Binding Projects}"
+             ItemsSource="{Binding FilteredProjects}"
              SelectedItem="{Binding SelectedProject, Mode=OneWay}"
              IsEnabled="{Binding IsProjectSelectionEnabled}"
              SelectionChanged="ProjectsListBox_SelectionChanged"

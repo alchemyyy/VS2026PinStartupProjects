@@ -201,7 +201,7 @@ public partial class StartupProjectsControl : UserControl, IDisposable
     {
         this.Background = FallbackBackgroundBrush;
         this.RootGrid.Background = FallbackBackgroundBrush;
-        this.StatusBorder.Background = FallbackBackgroundBrush;
+        this.FilterBorder.Background = FallbackBackgroundBrush;
         this.ProjectsListBox.Background = FallbackBackgroundBrush;
         this.ProjectsListBox.BorderBrush = FallbackBackgroundBrush;
     }
